@@ -178,6 +178,13 @@ func snapshotsAt(root string)([]snapshotIndex,error){
 }
 
 func buildSnapshotConfig(ctx context.Context,cfg Config,dir string)(err error){
+    file,err:=os.OpenFile(filepath.Join(dir,"config.tar.gz"),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
+    if err!=nil{return err}
+    defer func(){if e:=file.Close();err==nil{err=e}}()
+    return buildSnapshotConfigTo(ctx,cfg,dir,file)
+}
+
+func buildSnapshotConfigTo(ctx context.Context,cfg Config,dir string,dst io.Writer)(err error){
 	if cfg.State==nil{return errors.New("panel state unavailable")}
 	dbfile:=filepath.Join(dir,"panel.db")
 	// SQLite VACUUM INTO produces a transactionally consistent copy even
@@ -216,10 +223,7 @@ func buildSnapshotConfig(ctx context.Context,cfg Config,dir string)(err error){
 	}
 	data,err:=json.Marshal(accounts)
 	if err!=nil{return err}
-	file,err:=os.OpenFile(filepath.Join(dir,"config.tar.gz"),os.O_CREATE|os.O_EXCL|os.O_WRONLY,0600)
-	if err!=nil{return err}
-	defer func(){if e:=file.Close();err==nil{err=e}}()
-	gz:=gzip.NewWriter(file)
+	gz:=gzip.NewWriter(dst)
 	defer func(){if e:=gz.Close();err==nil{err=e}}()
 	tw:=tar.NewWriter(gz)
 	defer func(){if e:=tw.Close();err==nil{err=e}}()

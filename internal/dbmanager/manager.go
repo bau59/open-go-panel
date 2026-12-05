@@ -690,6 +690,37 @@ func (m *Manager) backupToUnlocked(ctx context.Context,item Database,root string
 		return Backup{}, fmt.Errorf("create backup directory: %w", err)
 	}
 
+
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	path, err := writeGzipBackup(root, stamp, func(dst io.Writer) error {
+		return dumpDatabase(ctx, item, dst)
+	})
+	if err != nil {
+		return Backup{}, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Backup{}, err
+	}
+	return Backup{Engine: item.Engine, Database: item.Name, Path: path, Size: info.Size(), CreatedAt: info.ModTime().UTC()}, nil
+}
+
+// BackupStream writes a compressed SQL dump without creating a local archive.
+func (m *Manager) BackupStream(ctx context.Context, id int64, dst io.Writer) error {
+    if !m.operationMu.TryLock() { return errOperationInProgress }
+    defer m.operationMu.Unlock()
+    item, err := m.Get(id)
+    if err != nil { return err }
+    return compressedDatabaseDump(ctx, item, dst)
+}
+
+func compressedDatabaseDump(ctx context.Context, item Database, dst io.Writer) error {
+    gz := gzip.NewWriter(dst)
+    if err := dumpDatabase(ctx, item, gz); err != nil { return err }
+    return gz.Close()
+}
+
+func dumpDatabase(ctx context.Context, item Database, dst io.Writer) error {
 	var cmd *exec.Cmd
 	switch item.Engine {
 	case "mysql":
@@ -697,16 +728,14 @@ func (m *Manager) backupToUnlocked(ctx context.Context,item Database,root string
 	case "postgres":
 		cmd = exec.CommandContext(ctx, "runuser", "-u", "postgres", "--", "pg_dump", "--clean", "--if-exists", "--no-owner", "--no-privileges", item.Name)
 	default:
-		return Backup{}, errors.New("unsupported database engine")
+		return errors.New("unsupported database engine")
 	}
 
-	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
-	path, err := writeGzipBackup(root, stamp, func(dst io.Writer) error {
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return err
 		}
-		var stderr strings.Builder
+		var stderr limitedOutput
 		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
 			return err
@@ -720,15 +749,6 @@ func (m *Manager) backupToUnlocked(ctx context.Context,item Database,root string
 			return fmt.Errorf("database backup failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 		}
 		return nil
-	})
-	if err != nil {
-		return Backup{}, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return Backup{}, err
-	}
-	return Backup{Engine: item.Engine, Database: item.Name, Path: path, Size: info.Size(), CreatedAt: info.ModTime().UTC()}, nil
 }
 
 // writeGzipBackup only publishes a completed, flushed dump as a visible .sql.gz.

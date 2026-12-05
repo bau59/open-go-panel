@@ -109,6 +109,11 @@ func (m *Manager) RunScheduledOffsiteIfDue(ctx context.Context, now time.Time) (
         return false, nil
     }
     if err := m.runScheduledTask(ctx, "offsite", "Scheduled external SQL backup upload", func(ctx context.Context) error {
+        // With local backups disabled, Yandex cloud scheduling must create
+        // fresh SQL dumps instead of looking for nonexistent local history.
+        if !m.BackupSchedule().Enabled && m.OffsiteConnection().Provider=="yandex" {
+            return m.CreateCloudBackups(ctx)
+        }
         return m.UploadLatestAll(ctx)
     }); err != nil { return false, err }
     if err := m.SetOffsiteCompletedAt(time.Now()); err != nil { return true, err }
