@@ -171,37 +171,33 @@ func (m *snapshotManager) local(ctx context.Context,scheduled bool)error{
 	return nil
 }
 
-func (m *snapshotManager) pendingSnapshot(root,key string,create func()(snapshotIndex,error))(snapshotIndex,error){
-	id:=m.setting(key+"cloud_pending")
-	if validSnapshotID(id){
-		idx,err:=readSnapshotIndex(filepath.Join(root,id),id)
-		if err==nil{return idx,nil}
-		if !errors.Is(err,os.ErrNotExist){return idx,err}
-	}
-	idx,err:=create()
-	if err!=nil{return idx,err}
-	if err:=m.cfg.State.SetSetting("snapshot."+key+"cloud_pending",idx.ID);err!=nil{return idx,err}
-	return idx,nil
-}
-
 func (m *snapshotManager) finishPending(root,key,id string)error{
 	if err:=m.cfg.State.SetSetting("snapshot."+key+"cloud_pending","");err!=nil{return err}
 	return os.RemoveAll(filepath.Join(root,id))
 }
 
 func (m *snapshotManager) cloud(ctx context.Context,scheduled bool)error{
-	if m.cfg.Databases==nil{return errors.New("database manager unavailable")}
-	_,remote,err:=m.cfg.Databases.YandexStorage()
-	if err!=nil{return err}
-	remote+="/server"
-	idx,err:=m.pendingSnapshot(snapshotRoot,"",func()(snapshotIndex,error){return createServerSnapshot(ctx,m.cfg)})
-	if err!=nil{return err}
-	if idx.AppID!=0{return errors.New("expected full server snapshot")}
-	if err:=m.uploadAt(ctx,idx,snapshotRoot,remote);err!=nil{return err}
-	if err:=m.pruneCloud(ctx,remote,m.policy().CloudKeep);err!=nil{return err}
-	if err:=m.finishPending(snapshotRoot,"",idx.ID);err!=nil{return err}
-	if scheduled{return m.cfg.State.SetSetting("snapshot.cloud_last",time.Now().UTC().Format("2006-01-02"))}
-	return nil
+    if m.cfg.Databases==nil{return errors.New("database manager unavailable")}
+    client,remote,err:=m.cfg.Databases.YandexStorage()
+    if err!=nil{return err}
+    remote+="/server"
+    // Complete a pre-upgrade pending snapshot, without creating any new
+    // local archives. Subsequent runs stream directly.
+    pending:=m.setting("cloud_pending")
+    if validSnapshotID(pending){
+        idx,err:=readSnapshotIndex(filepath.Join(snapshotRoot,pending),pending)
+        if err==nil{
+            if idx.AppID!=0{return errors.New("expected full server snapshot")}
+            if err:=m.uploadAt(ctx,idx,snapshotRoot,remote);err!=nil{return err}
+            if err:=m.finishPending(snapshotRoot,"",idx.ID);err!=nil{return err}
+        }else if !errors.Is(err,os.ErrNotExist){return err}else{
+            if err:=m.cfg.State.SetSetting("snapshot.cloud_pending","");err!=nil{return err}
+            if err:=m.streamServerSnapshot(ctx,client,remote);err!=nil{return err}
+        }
+    }else if err:=m.streamServerSnapshot(ctx,client,remote);err!=nil{return err}
+    if err:=m.pruneCloud(ctx,remote,m.policy().CloudKeep);err!=nil{return err}
+    if scheduled{return m.cfg.State.SetSetting("snapshot.cloud_last",time.Now().UTC().Format("2006-01-02"))}
+    return nil
 }
 
 func (m *snapshotManager) upload(ctx context.Context,idx snapshotIndex)error{

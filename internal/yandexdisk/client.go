@@ -151,24 +151,31 @@ func (c Client) UploadArchive(ctx context.Context, remote, filename string) (Man
 // DownloadArchive reconstructs a published archive into an exclusive temporary
 // file, verifies all parts, then publishes it without replacing an existing file.
 func (c Client) DownloadArchive(ctx context.Context, remote, filename string) error {
-	m,err:=c.ArchiveManifest(ctx,remote)
-	if err!=nil{return err}
 	tmp,err:=os.CreateTemp(filepath.Dir(filename),".ogp-restore-*")
 	if err!=nil{return err}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
+	if err:=c.DownloadArchiveTo(ctx,remote,tmp);err!=nil{return err}
+	if err:=tmp.Sync();err!=nil{return err}
+	if err:=tmp.Close();err!=nil{return err}
+	return os.Link(tmp.Name(),filename)
+}
+
+// DownloadArchiveTo verifies each part while transferring it into a caller's
+// private staging stream. The caller must not publish the output on error.
+func (c Client) DownloadArchiveTo(ctx context.Context,remote string,dst io.Writer)error{
+    m,err:=c.ArchiveManifest(ctx,remote)
+    if err!=nil{return err}
 	for _,p:=range m.Parts{
 		res,err:=c.download(ctx,remote+"/"+p.Name)
 		if err!=nil{return err}
 		h:=sha256.New()
-		n,copyErr:=io.Copy(io.MultiWriter(tmp,h),io.LimitReader(res.Body,p.Size+1))
+		n,copyErr:=io.Copy(io.MultiWriter(dst,h),io.LimitReader(res.Body,p.Size+1))
 		res.Body.Close()
 		if copyErr!=nil{return copyErr}
 		if n!=p.Size||hex.EncodeToString(h.Sum(nil))!=p.SHA256{return fmt.Errorf("part verification failed: %s",p.Name)}
 	}
-	if err:=tmp.Sync();err!=nil{return err}
-	if err:=tmp.Close();err!=nil{return err}
-	return os.Link(tmp.Name(),filename)
+	return nil
 }
 
 func (c Client) download(ctx context.Context,remote string)(*http.Response,error){

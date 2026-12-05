@@ -160,6 +160,10 @@ func databaseBackupSections(data databasePageData) string {
     if data.LastOffsiteDate != "" { remoteLast = html.EscapeString(data.LastOffsiteDate) }
     externalSuccess := "No completed transfer yet"
     if data.OffsiteSuccess != "" { externalSuccess = html.EscapeString(data.OffsiteSuccess) }
+    cloudCreate := ""
+    if data.Offsite.Provider == "yandex" {
+        cloudCreate = `<form method="post" action="/databases/backups/offsite/create"><button class="secondary"`+buttonsDisabled+`>Create cloud SQL backups now</button></form>`
+    }
     return `
         <section class="panel panel-pad db-backup-section" id="db-local-backups">
             <div class="section-title"><div>
@@ -182,7 +186,7 @@ func databaseBackupSections(data databasePageData) string {
 
 
         <section class="panel panel-pad db-backup-section">
-            <div class="section-title"><div><h2>Cloud SQL exports</h2><p class="note">Upload existing local SQL snapshots to the configured cloud storage.</p></div><a class="secondary" href="/backup?section=storage">Storage settings</a></div>
+            <div class="section-title"><div><h2>Cloud SQL exports</h2><p class="note">Upload existing local SQL snapshots or create fresh cloud-only backups on Yandex Disk.</p></div><a class="secondary" href="/backup?section=storage">Storage settings</a></div>
             <div class="db-backup-destination"><span>Last scheduled upload</span><strong>`+remoteLast+`</strong><span>Last successful upload</span><strong>`+externalSuccess+`</strong></div>
             <div class="db-offsite-operation">
                 <h3>Automatic export</h3>
@@ -191,9 +195,10 @@ func databaseBackupSections(data databasePageData) string {
                     <div><label>Start after (UTC hour)</label><input name="hour_utc" type="number" min="0" max="23" value="`+fmt.Sprintf("%d",data.OffsiteSchedule.HourUTC)+`" required></div>
                     <div class="backup-save"><button class="button">Save export schedule</button></div>
                 </form>
-                <p class="note">The latest available local version of each database is uploaded. Remote copies are not pruned automatically; local version retention is independent.</p>
+                <p class="note">When the local schedule is disabled and Yandex Disk is connected, automatic export streams a fresh SQL dump for each database. Otherwise it uploads the latest local versions. Remote copies are not pruned automatically.</p>
                 <div class="actions db-offsite-actions">
                     <form method="post" action="/databases/backups/offsite/run"><button class="secondary"`+buttonsDisabled+`>Upload latest snapshots now</button></form>
+                    `+cloudCreate+`
                 </div>
             </div>
 

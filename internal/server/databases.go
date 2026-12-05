@@ -193,6 +193,13 @@ func registerDatabaseRoutes(mux *http.ServeMux, store *sessionStore, cfg Config)
 		backupRedirect(w,r,"databases","")
 	})))
 
+    mux.Handle("POST /databases/backups/offsite/create", requireAuth(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if err := cfg.Databases.StartCloudBackups(); err != nil {
+            backupRedirect(w,r,"databases",err.Error()); return
+        }
+        backupRedirect(w,r,"databases","")
+    })))
+
 	mux.Handle("POST /databases/{id}/backup/export", requireAuth(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 { http.Error(w, "invalid database id", http.StatusBadRequest); return }

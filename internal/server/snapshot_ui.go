@@ -97,6 +97,7 @@ func registerSnapshotRoutes(mux *http.ServeMux,store *sessionStore,cfg Config)*s
 		http.ServeContent(w,r,filepath.Base(name),info.ModTime(),f)
 	})))
 	m.registerAppSnapshotRoutes(mux,store,post)
+	m.registerSelectiveSnapshotRoutes(mux,store,post)
 	return m
 }
 
@@ -121,11 +122,12 @@ func (m *snapshotManager) render(r *http.Request)string{
 	}
 	out.WriteString(`<div class="snapshot-grid"><section class="panel panel-pad"><h2>Backup policy</h2><p class="note">Independent local and cloud schedules. Set days to zero to disable. Times are UTC.</p><form method="post" action="/backup/snapshots/policy" class="snapshot-policy">`)
 	fmt.Fprintf(&out,`<div><h3>Local snapshots</h3><label>Every N days<input type="number" min="0" max="365" name="local_days" value="%d" required></label><label>Hour (UTC)<input type="number" min="0" max="23" name="local_hour" value="%d" required></label><label>Keep versions<input type="number" min="1" max="100" name="local_keep" value="%d" required></label></div><div><h3>Cloud snapshots</h3><label>Every N days<input type="number" min="0" max="365" name="cloud_days" value="%d" required></label><label>Hour (UTC)<input type="number" min="0" max="23" name="cloud_hour" value="%d" required></label><label>Keep cloud versions (0 = unlimited)<input type="number" min="0" max="100" name="cloud_keep" value="%d" required></label></div><button class="button">Save schedules</button></form></section>`,p.LocalDays,p.LocalHour,p.LocalKeep,p.CloudDays,p.CloudHour,p.CloudKeep)
-	fmt.Fprintf(&out,`<section class="panel panel-pad"><h2>Yandex Disk storage</h2><p class="note">OAuth connection, 900 MiB parts, SHA-256 checksums.</p><div class="snapshot-fact"><span>Remote directory</span><code>%s</code></div><div class="snapshot-actions"><a class="secondary" href="/backup?section=storage">Connection settings</a><a class="secondary" href="/backup/snapshots/cloud-list" hx-boost="false" hx-get="/backup/snapshots/cloud-list?fragment=1" hx-target="#server-cloud" hx-swap="innerHTML" hx-push-url="false" hx-indicator="closest .snapshot-actions">Refresh cloud restore points</a></div><form method="post" action="/backup/snapshots/cloud"><button class="button">Create cloud snapshot</button></form><p class="note">Archives contain credentials. Restrict access to the selected Disk folder. Cloud retention only removes completed snapshots under the selected folder.</p><h3>Cloud restore points</h3><div id="server-cloud"><p class="note">Refresh to load cloud copies.</p></div></section></div>`,html.EscapeString(remote))
+	fmt.Fprintf(&out,`<section class="panel panel-pad"><h2>Yandex Disk storage</h2><p class="note">OAuth connection, streaming archives, 32 MiB upload parts, SHA-256 checksums.</p><div class="snapshot-fact"><span>Remote directory</span><code>%s</code></div><div class="snapshot-actions"><a class="secondary" href="/backup?section=storage">Connection settings</a><a class="secondary" href="/backup/snapshots/cloud-list" hx-boost="false" hx-get="/backup/snapshots/cloud-list?fragment=1" hx-target="#server-cloud" hx-swap="innerHTML" hx-push-url="false" hx-indicator="closest .snapshot-actions">Refresh cloud restore points</a></div><form method="post" action="/backup/snapshots/cloud"><button class="button">Create cloud snapshot</button></form><p class="note">Archives contain credentials. Restrict access to the selected Disk folder. Cloud retention only removes completed snapshots under the selected folder.</p><h3>Cloud restore points</h3><div id="server-cloud"><p class="note">Refresh to load cloud copies.</p></div></section></div>`,html.EscapeString(remote))
 	out.WriteString(`<section class="panel panel-pad"><div class="section-title"><div><h2>Local server restore points</h2><p class="note">Panel SQLite state, managed user homes, credentials, app commands and schedules, Caddy and managed SQL dumps. Docker configuration only; volumes and unmanaged system data are not included.</p></div><form method="post" action="/backup/snapshots/create"><button class="button">Create local snapshot</button></form></div>`)
 	if len(list)==0{out.WriteString(`<p class="note">No local snapshots yet.</p>`)}
 	for _,idx:=range list{
 		fmt.Fprintf(&out,`<details class="snapshot-entry"><summary><strong>%s</strong><span>%d archives</span></summary><div class="snapshot-entry-files">`,html.EscapeString(idx.CreatedAt.Format("2006-01-02 15:04 UTC")),len(idx.Files))
+		fmt.Fprintf(&out,`<a class="secondary" href="/backup/snapshots/%s/contents?source=local">Browse &amp; restore components</a>`,html.EscapeString(idx.ID))
 		for _,f:=range idx.Files{
 			link:="/backup/snapshots/"+idx.ID+"/download/"+f.Path
 			fmt.Fprintf(&out,`<div class="snapshot-row"><code>%s</code><span>%.1f MiB</span><a class="secondary" href="%s">Download</a></div>`,html.EscapeString(f.Path),float64(f.Size)/(1024*1024),html.EscapeString(link))
@@ -168,6 +170,7 @@ func renderCloudInventory(inventory cloudSnapshotInventory,err error,appID int64
 		var size int64
 		for _,file:=range idx.Files{size+=file.Size}
 		fmt.Fprintf(&out,`<form method="post" action="%s" class="snapshot-row"><input type="hidden" name="id" value="%s"><span><strong>%s</strong><small>Cloud · %d archives · %s</small></span><button class="secondary">Download &amp; verify</button></form>`,action,html.EscapeString(idx.ID),html.EscapeString(idx.CreatedAt.Format("2006-01-02 15:04 UTC")),len(idx.Files),formatBytes(uint64(size)))
+        if appID==0{fmt.Fprintf(&out,`<a class="secondary" href="/backup/snapshots/%s/contents?source=cloud">Browse &amp; restore components</a>`,html.EscapeString(idx.ID))}
 	}
 	if count==0&&err==nil&&len(inventory.Incomplete)==0&&len(inventory.Snapshots)==0{out.WriteString(`<p class="note">No completed cloud snapshots.</p>`)}
 	return out.String()

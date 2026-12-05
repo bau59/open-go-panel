@@ -101,6 +101,15 @@ func (m *Manager) StartOffsiteUploadLatest() error {
     })
 }
 
+// StartCloudBackups creates new SQL dumps without any local history.
+func (m *Manager) StartCloudBackups() error {
+    if _, _, err := m.YandexStorage(); err != nil { return err }
+    return m.startBackupTask("offsite", "Create cloud SQL backups", func(ctx context.Context) error {
+        if err := m.CreateCloudBackups(ctx); err != nil { return err }
+        return m.SetOffsiteCompletedAt(time.Now())
+    })
+}
+
 func (m *Manager) StartOffsiteUploadOne(id int64, backupPath string) error {
     if m.BackupRemote() == "" { return errors.New("configure off-site storage first") }
     database, err := m.Get(id)

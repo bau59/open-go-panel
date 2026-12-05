@@ -120,3 +120,27 @@ func (m *Manager) StartCloudBackupDownload(id int64,name string)error{
         return os.Link(staged,dst)
     })
 }
+
+// CreateCloudBackups exports fresh compressed SQL dumps directly to Yandex.
+// The manual UploadLatestAll operation deliberately keeps its old meaning.
+func (m *Manager) CreateCloudBackups(ctx context.Context)error{
+    if !m.operationMu.TryLock(){return errOperationInProgress}
+    defer m.operationMu.Unlock()
+    client,root,err:=m.YandexStorage();if err!=nil{return err}
+    databases,err:=m.List();if err!=nil{return err}
+    var failures []error
+    for _,db:=range databases{
+        if err:=ctx.Err();err!=nil{return errors.Join(append(failures,err)...)}
+        if !databaseNameRE.MatchString(db.Name)||(db.Engine!="mysql"&&db.Engine!="postgres"){
+            failures=append(failures,errors.New("invalid database backup name"));continue
+        }
+        remote:=root+"/"+db.Engine+"/"+db.Name+"/"+time.Now().UTC().Format("20060102T150405.000000000Z")+".sql.gz"
+        _,_,err:=client.UploadStream(ctx,remote,func(dst io.Writer)error{return compressedDatabaseDump(ctx,db,dst)})
+        if err!=nil{
+            // A lost completion acknowledgement can leave a valid copy;
+            // remove nothing here. Unpublished archives are ignored by listing.
+            failures=append(failures,fmt.Errorf("cloud backup %s: %w",db.Name,err))
+        }
+    }
+    return errors.Join(failures...)
+}
