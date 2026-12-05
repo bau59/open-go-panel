@@ -1,0 +1,45 @@
+name: shared-browser-runtime
+
+on:
+  pull_request:
+    paths:
+      - "internal/software/browser*"
+      - "internal/software/manager.go"
+      - ".github/workflows/browser-runtime.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install system-wide runtime
+        run: |
+          sudo ln -sfn "$(command -v node)" /usr/local/bin/node
+          sudo env PATH="$PATH" bash internal/software/browser-install.sh
+      - name: Verify ordinary Linux accounts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for user in ogp-browser-a ogp-browser-b; do
+            sudo useradd -m -s /bin/bash "$user"
+            sudo runuser -l "$user" -c '
+              set -e
+              test "$PUPPETEER_SKIP_DOWNLOAD" = true
+              test "$PUPPETEER_EXECUTABLE_PATH" = /usr/local/bin/chromium
+              test ! -w /opt/open-go-panel/browser/current
+              chromium --version
+              puppeteer --version
+              /usr/bin/env node --input-type=module -e '\''import p from "/opt/open-go-panel/browser/current/puppeteer.mjs"; const b = await p.launch({headless:true}); try { const page=await b.newPage(); await page.setContent("<title>shared</title>"); if(await page.title()!=="shared") throw Error("title"); } finally { await b.close(); }'\''
+              test ! -d "$HOME/.cache/puppeteer"
+            '
+          done
+          test "$(sudo find /opt/open-go-panel/browser -type f -path "*/chrome-linux*/chrome" | wc -l)" = 1
+          test -z "$(sudo find /opt/open-go-panel/browser -type f -name chrome-headless-shell -print -quit)"

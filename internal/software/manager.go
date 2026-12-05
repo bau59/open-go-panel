@@ -44,6 +44,7 @@ func (m *Manager) Items(ctx context.Context) []Item {
 		dockerStatus(ctx),
 		php74Status(ctx),
 		nodeStatus(ctx),
+		browserStatus(ctx),
 		phpStatus(ctx),
 		tailwindStatus(ctx),
 		goStatus(ctx),
@@ -97,7 +98,7 @@ func (m *Manager) Start(id, action string) error {
 
 func supportedID(id string) bool {
 	switch id {
-	case "docker", "php74", "node", "php", "tailwind", "go", "air", "git", "build-tools", "cli-tools":
+	case "docker", "php74", "node", "browser", "php", "tailwind", "go", "air", "git", "build-tools", "cli-tools":
 		return true
 	default:
 		return false
@@ -112,6 +113,8 @@ func (m *Manager) run(ctx context.Context, id string) error {
 		return phpfpm.BuildLegacyImage(ctx)
 	case "node":
 		return installNode(ctx)
+	case "browser":
+		return installBrowser(ctx)
 	case "php":
 		return aptInstall(ctx, "php-fpm", "php-cli", "php-mysql", "php-mbstring", "php-xml", "php-curl", "php-zip")
 	case "tailwind":

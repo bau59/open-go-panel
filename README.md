@@ -63,6 +63,38 @@ If `/usr/local/go/bin/go` and `gofmt` are already installed when you run
 panel updates. Existing executables and symlinks are never overwritten, so
 managed application users can find Go without manual PATH changes.
 
+### Shared Chromium + Puppeteer for agents
+
+Install **Software → Node.js 24 LTS**, then **Software → Chromium + Puppeteer**.
+The panel installs one matching Chrome for Testing (Chromium engine) and Puppeteer
+package system-wide, including the browser's Debian/Ubuntu dependencies. It downloads
+only the full Chrome browser, not a second headless shell or Playwright. The installation
+is root-owned under `/opt/open-go-panel/browser/current` and is shared by all Linux
+accounts. Updates use a staged replacement and refuse to remove a browser in use.
+New login shells, including MCP terminals, receive the shared browser path and skip
+automatic per-user Puppeteer browser downloads by default.
+
+```bash
+chromium --version
+puppeteer --version
+node --input-type=module -e 'import puppeteer from "/opt/open-go-panel/browser/current/puppeteer.mjs"; console.log(typeof puppeteer.launch)'
+```
+
+For systemd/non-login services, pass `executablePath: "/usr/local/bin/chromium"`
+to Puppeteer explicitly (or configure `PUPPETEER_EXECUTABLE_PATH` and
+`PUPPETEER_SKIP_DOWNLOAD=true` in the service environment). Use the shared module
+path above for ESM; Node's normal ESM resolution does not use NODE_PATH.
+Browser profiles and screenshots stay private to each Linux user. On Ubuntu hosts
+that restrict unprivileged user namespaces, the installer registers a narrowly scoped
+AppArmor profile for the root-owned shared Chromium executable. It never disables
+the global restriction or Chrome's sandbox. A real headless Puppeteer launch under
+the unprivileged nobody account must succeed before the new version is published. Existing browser caches are not deleted by
+the installer; remove old copies only after verifying that no application depends
+on their paths. Installation needs sufficient disk space for a staged download.
+An unmanaged chromium/puppeteer executable at the managed command path is never
+overwritten. The browser package is optional and is not included in the panel
+binary or installed separately for every application.
+
 For PHP websites, install **Software → PHP + PHP-FPM** first, create a **PHP web app**, then deploy files and connect a domain. The domain form lets you choose the `public/` directory (Laravel/frameworks) or the application root (WordPress/plain PHP). Each app runs in an on-demand PHP-FPM pool under its Linux user, with a dedicated Unix socket for Caddy; no application HTTP port or per-app systemd service is created. Configure PHP application secrets in its project configuration or `.env`, not via the systemd environment editor. PHP-FPM daemon CPU/memory use is shared across sites.
 
 To install additional PHP extensions, open **Software → PHP runtimes → PHP + PHP-FPM → Manage PHP extensions**. The panel offers an allowlist of Ubuntu extensions (GD, Intl, BCMath, SOAP, SQLite3, Redis, Imagick, APCu, OPcache) and the third-party **ionCube Loader**. Packages are installed for the detected PHP-FPM major/minor version, not arbitrary system PHP versions. Extensions affect **every application using that PHP-FPM runtime**; this is not a per-app toggle. Installation is asynchronous and PHP-FPM is reloaded only after a configuration test.
