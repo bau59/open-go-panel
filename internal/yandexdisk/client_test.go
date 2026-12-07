@@ -211,6 +211,49 @@ func TestCheckAcceptsDirectoryCreatedByAnotherPanel(t *testing.T) {
 }
 
 
+func TestUploadArchiveReturnsLockedPartLookupError(t *testing.T) {
+	getPartCalls := 0
+	uploadLinkCalls := 0
+	client := New("test-token")
+	client.HTTP.Transport = scriptedDiskTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "cloud-api.yandex.net" {
+			t.Fatalf("unexpected host: %s", r.URL.Host)
+		}
+		switch {
+		case r.URL.Path == "/v1/disk/resources" && r.Method == http.MethodGet:
+			remote := r.URL.Query().Get("path")
+			if strings.HasSuffix(remote, "/archive.part000001") {
+				getPartCalls++
+				return diskAPIResponse(http.StatusLocked, "0", `{"error":"DiskResourceLockedError","description":"Part is locked"}`), nil
+			}
+			return diskAPIResponse(http.StatusOK, "", `{"type":"dir"}`), nil
+		case r.URL.Path == "/v1/disk/resources/upload":
+			uploadLinkCalls++
+			return diskAPIResponse(http.StatusOK, "", `{"href":"https://transfer.example/file"}`), nil
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+			return nil, nil
+		}
+	})
+
+	filename := filepath.Join(t.TempDir(), "backup.sql.gz")
+	if err := os.WriteFile(filename, []byte("archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.UploadArchive(context.Background(), "disk:/backup/archive.sql.gz", filename)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %v", err)
+	}
+	if apiErr.StatusCode != http.StatusLocked || apiErr.Method != http.MethodGet || apiErr.Attempts != apiRequestMaxAttempts {
+		t.Fatalf("unexpected API error details: %+v", apiErr)
+	}
+	if getPartCalls != apiRequestMaxAttempts || uploadLinkCalls != 0 {
+		t.Fatalf("locked part lookup was treated as missing: GET=%d upload-link=%d", getPartCalls, uploadLinkCalls)
+	}
+}
+
+
 type redirectDiskTransport func(*http.Request)(*http.Response,error)
 func (f redirectDiskTransport) RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
 
