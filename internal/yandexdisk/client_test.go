@@ -97,6 +97,120 @@ func TestArchiveManifestRequiresCompletion(t *testing.T){
 }
 
 
+type scriptedDiskTransport func(*http.Request) (*http.Response, error)
+
+func (f scriptedDiskTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func diskAPIResponse(status int, retryAfter, body string) *http.Response {
+	header := make(http.Header)
+	if retryAfter != "" {
+		header.Set("Retry-After", retryAfter)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header: header,
+		Body: io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestCheckRetriesLockedResourceBeforeCreatingDirectory(t *testing.T) {
+	getCalls := 0
+	putCalls := 0
+	client := New("test-token")
+	client.HTTP.Transport = scriptedDiskTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "cloud-api.yandex.net" || r.URL.Path != "/v1/disk/resources" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		if r.Header.Get("Authorization") != "OAuth test-token" {
+			t.Fatal("API authorization missing")
+		}
+		switch r.Method {
+		case http.MethodGet:
+			getCalls++
+			if getCalls == 1 {
+				return diskAPIResponse(http.StatusLocked, "0", `{"error":"DiskResourceLockedError","description":"Resource is locked"}`), nil
+			}
+			return diskAPIResponse(http.StatusNotFound, "", ""), nil
+		case http.MethodPut:
+			putCalls++
+			return diskAPIResponse(http.StatusCreated, "", ""), nil
+		default:
+			t.Fatalf("unexpected method: %s", r.Method)
+			return nil, nil
+		}
+	})
+
+	if err := client.Check(context.Background(), "disk:/backup"); err != nil {
+		t.Fatal(err)
+	}
+	if getCalls != 2 || putCalls != 1 {
+		t.Fatalf("unexpected API calls: GET=%d PUT=%d", getCalls, putCalls)
+	}
+}
+
+func TestCheckDoesNotCreateDirectoryWhenLookupIsLocked(t *testing.T) {
+	getCalls := 0
+	putCalls := 0
+	client := New("test-token")
+	client.HTTP.Transport = scriptedDiskTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			getCalls++
+			return diskAPIResponse(http.StatusLocked, "0", `{"error":"DiskResourceLockedError","description":"Directory is temporarily locked"}`), nil
+		}
+		if r.Method == http.MethodPut {
+			putCalls++
+		}
+		return diskAPIResponse(http.StatusCreated, "", ""), nil
+	})
+
+	err := client.Check(context.Background(), "disk:/backup")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected APIError, got %v", err)
+	}
+	if apiErr.StatusCode != http.StatusLocked || apiErr.Method != http.MethodGet || apiErr.Code != "DiskResourceLockedError" {
+		t.Fatalf("API details were not preserved: %+v", apiErr)
+	}
+	if !strings.Contains(err.Error(), "Directory is temporarily locked") {
+		t.Fatalf("API description missing: %v", err)
+	}
+	if getCalls != apiRequestMaxAttempts || putCalls != 0 {
+		t.Fatalf("locked lookup triggered an unsafe create: GET=%d PUT=%d", getCalls, putCalls)
+	}
+}
+
+func TestCheckAcceptsDirectoryCreatedByAnotherPanel(t *testing.T) {
+	getCalls := 0
+	putCalls := 0
+	client := New("test-token")
+	client.HTTP.Transport = scriptedDiskTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case http.MethodGet:
+			getCalls++
+			if getCalls == 1 {
+				return diskAPIResponse(http.StatusNotFound, "", ""), nil
+			}
+			return diskAPIResponse(http.StatusOK, "", `{"type":"dir"}`), nil
+		case http.MethodPut:
+			putCalls++
+			return diskAPIResponse(http.StatusConflict, "", `{"error":"DiskResourceAlreadyExistsError"}`), nil
+		default:
+			t.Fatalf("unexpected method: %s", r.Method)
+			return nil, nil
+		}
+	})
+
+	if err := client.Check(context.Background(), "disk:/backup"); err != nil {
+		t.Fatal(err)
+	}
+	if getCalls != 2 || putCalls != 1 {
+		t.Fatalf("unexpected API calls: GET=%d PUT=%d", getCalls, putCalls)
+	}
+}
+
+
 type redirectDiskTransport func(*http.Request)(*http.Response,error)
 func (f redirectDiskTransport) RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
 

@@ -83,3 +83,43 @@ func TestUploadStreamEmptyAndCancelled(t *testing.T) {
 		}
 	}
 }
+
+
+func TestUploadStreamSerializesTransfersAndHonorsCancellation(t *testing.T) {
+	d := &fakeDisk{files: map[string][]byte{}, dirs: map[string]bool{}}
+	c := Client{Token: "test-token", HTTP: &http.Client{Transport: d}}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	firstDone := make(chan error, 1)
+
+	go func() {
+		_, _, err := c.UploadStream(context.Background(), "disk:/backup/server/first", func(w io.Writer) error {
+			close(started)
+			<-release
+			_, err := io.WriteString(w, "first archive")
+			return err
+		})
+		firstDone <- err
+	}()
+
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	secondStarted := false
+	_, _, err := c.UploadStream(ctx, "disk:/backup/server/second", func(w io.Writer) error {
+		secondStarted = true
+		_, err := io.WriteString(w, "second archive")
+		return err
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled wait for upload gate, got %v", err)
+	}
+	if secondStarted {
+		t.Fatal("second producer started while the first upload held the gate")
+	}
+
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+}
