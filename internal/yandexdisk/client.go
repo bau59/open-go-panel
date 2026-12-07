@@ -30,6 +30,7 @@ type APIError struct {
 	Endpoint    string
 	Path        string
 	StatusCode  int
+	Attempts    int
 	Code        string
 	Description string
 }
@@ -42,6 +43,9 @@ func (e *APIError) Error() string {
 	}
 	if e.Code != "" {
 		message += " (" + e.Code + ")"
+	}
+	if e.Attempts > 1 {
+		message += fmt.Sprintf(" after %d attempts", e.Attempts)
 	}
 	if e.Description != "" {
 		message += ": " + e.Description
@@ -88,7 +92,7 @@ func apiErrorFromResponse(method, endpoint, remote string, res *http.Response) *
 		description = string(runes[:512])
 	}
 	return &APIError{
-		Method: method, Endpoint: "https://cloud-api.yandex.net/v1/disk/resources" + endpoint,
+		Method: method, Endpoint: "/v1/disk/resources" + endpoint,
 		Path: remote, StatusCode: res.StatusCode, Code: payload.Error, Description: description,
 	}
 }
@@ -146,7 +150,7 @@ func (c Client) request(ctx context.Context, method, endpoint, remote string, ou
 	if endpoint == "/upload" {
 		values.Set("overwrite", "true")
 	}
-	if method == "DELETE" {
+	if method == http.MethodDelete {
 		values.Set("permanently", "true")
 	}
 	u := "https://cloud-api.yandex.net/v1/disk/resources" + endpoint + "?" + values.Encode()
@@ -167,9 +171,11 @@ func (c Client) request(ctx context.Context, method, endpoint, remote string, ou
 		}
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
 			apiErr := apiErrorFromResponse(method, endpoint, remote, res)
+			apiErr.Attempts = attempt + 1
+			retryAfter := res.Header.Get("Retry-After")
 			res.Body.Close()
 			if apiErr.StatusCode == http.StatusLocked && (method == http.MethodGet || method == http.MethodPut) && attempt+1 < apiRequestMaxAttempts {
-				if err := waitContext(ctx, apiRetryDelay(res.Header.Get("Retry-After"), attempt)); err != nil {
+				if err := waitContext(ctx, apiRetryDelay(retryAfter, attempt)); err != nil {
 					return fmt.Errorf("%w (retry interrupted: %v)", apiErr, err)
 				}
 				continue
@@ -244,27 +250,60 @@ func (c Client) mkdir(ctx context.Context, remote string) error {
 }
 
 func (c Client) upload(ctx context.Context, remote string, size int64, reader io.Reader) error {
-	var link struct { Href string `json:"href"` }
-	if err := c.request(ctx,"GET","/upload",remote,&link); err != nil { return err }
+	var link struct {
+		Href string `json:"href"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/upload", remote, &link); err != nil {
+		return err
+	}
 	u, err := url.Parse(link.Href)
-	if err != nil || u.Scheme != "https" || u.Hostname()=="" || u.User!=nil { return fmt.Errorf("invalid upload URL") }
-	req, err := http.NewRequestWithContext(ctx,"PUT",link.Href,reader)
-	if err != nil { return fmt.Errorf("invalid upload request") }
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return fmt.Errorf("invalid upload URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, link.Href, reader)
+	if err != nil {
+		return fmt.Errorf("invalid upload request")
+	}
 	req.ContentLength = size
-	h:=sha256.New()
-	req.Body=io.NopCloser(io.TeeReader(reader,h))
+	h := sha256.New()
+	req.Body = io.NopCloser(io.TeeReader(reader, h))
 	res, err := c.HTTP.Do(req)
-	if err != nil { return fmt.Errorf("disk upload failed") }
+	if err != nil {
+		return fmt.Errorf("disk upload failed: %w", err)
+	}
 	defer res.Body.Close()
-	if res.StatusCode != 201 && res.StatusCode != 200 && res.StatusCode != 202 { return fmt.Errorf("disk upload: HTTP %d",res.StatusCode) }
+	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("disk upload: HTTP %d", res.StatusCode)
+	}
 	res.Body.Close()
-	want:=hex.EncodeToString(h.Sum(nil))
-	for attempt:=0;attempt<10;attempt++ {
-		var existing struct { Size int64 `json:"size"`; SHA256 string `json:"sha256"` }
-		if c.request(ctx,"GET","",remote,&existing)==nil && existing.Size==size && strings.EqualFold(existing.SHA256,want){return nil}
-		if attempt==9{break}
-		timer:=time.NewTimer(2*time.Second)
-		select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+
+	want := hex.EncodeToString(h.Sum(nil))
+	var lastVerifyErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		var existing struct {
+			Size   int64  `json:"size"`
+			SHA256 string `json:"sha256"`
+		}
+		lastVerifyErr = c.request(ctx, http.MethodGet, "", remote, &existing)
+		if lastVerifyErr == nil && existing.Size == size && strings.EqualFold(existing.SHA256, want) {
+			return nil
+		}
+		if lastVerifyErr != nil && !errors.Is(lastVerifyErr, ErrNotFound) {
+			return fmt.Errorf("verify uploaded file %s: %w", remote, lastVerifyErr)
+		}
+		if attempt == 9 {
+			break
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if lastVerifyErr != nil {
+		return fmt.Errorf("uploaded file checksum or size could not be verified: %w", lastVerifyErr)
 	}
 	return fmt.Errorf("uploaded file checksum or size could not be verified")
 }
@@ -294,8 +333,14 @@ func (c Client) UploadArchive(ctx context.Context, remote, filename string) (Man
 		part.SHA256=hex.EncodeToString(h.Sum(nil))
 		var uploadErr error
 		var existing struct { Size int64 `json:"size"`; SHA256 string `json:"sha256"` }
-		if c.request(ctx,"GET","",remote+"/"+part.Name,&existing)==nil && existing.Size==n && strings.EqualFold(existing.SHA256,part.SHA256) {
-			m.Parts=append(m.Parts,part);offset+=n;continue
+		lookupErr := c.request(ctx, http.MethodGet, "", remote+"/"+part.Name, &existing)
+		if lookupErr == nil && existing.Size == n && strings.EqualFold(existing.SHA256, part.SHA256) {
+			m.Parts = append(m.Parts, part)
+			offset += n
+			continue
+		}
+		if lookupErr != nil && !errors.Is(lookupErr, ErrNotFound) {
+			return m, fmt.Errorf("check existing part %s: %w", part.Name, lookupErr)
 		}
 		for attempt:=0;attempt<3;attempt++ {
 			uploadErr=c.upload(ctx,remote+"/"+path.Base(part.Name),n,io.NewSectionReader(f,offset,n))
