@@ -17,6 +17,10 @@ const StreamPartSize = 32 << 20
 // UploadStream accepts an unknown-length archive. The producer must report
 // its final error before the completion manifest is published.
 func (c Client) UploadStream(ctx context.Context, remote string, produce func(io.Writer) error) (Manifest, string, error) {
+	if err := acquireUpload(ctx); err != nil {
+		return Manifest{}, "", err
+	}
+	defer releaseUpload()
 	return c.uploadStream(ctx, remote, StreamPartSize, produce)
 }
 
@@ -98,7 +102,7 @@ func (c Client) uploadStream(ctx context.Context, remote string, partSize int, p
 	if m.Size == 0 {
 		return m, "", errors.New("empty backup stream")
 	}
-	if err := c.PutJSON(ctx, remote+"/manifest.json", m); err != nil {
+	if err := c.putJSON(ctx, remote+"/manifest.json", m); err != nil {
 		return m, "", err
 	}
 	return m, hex.EncodeToString(hash.Sum(nil)), nil

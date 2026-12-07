@@ -11,10 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -22,6 +23,110 @@ import (
 const PartSize int64 = 900 * 1024 * 1024
 
 var ErrNotFound = errors.New("Yandex Disk resource not found")
+
+// APIError retains the operation and safe diagnostic fields returned by Disk API.
+type APIError struct {
+	Method      string
+	Endpoint    string
+	Path        string
+	StatusCode  int
+	Attempts    int
+	Code        string
+	Description string
+}
+
+func (e *APIError) Error() string {
+	status := http.StatusText(e.StatusCode)
+	message := fmt.Sprintf("disk API %s %s path %s: HTTP %d", e.Method, e.Endpoint, e.Path, e.StatusCode)
+	if status != "" {
+		message += " " + status
+	}
+	if e.Code != "" {
+		message += " (" + e.Code + ")"
+	}
+	if e.Attempts > 1 {
+		message += fmt.Sprintf(" after %d attempts", e.Attempts)
+	}
+	if e.Description != "" {
+		message += ": " + e.Description
+	}
+	return message
+}
+
+const apiRequestMaxAttempts = 5
+
+// Uploads are serialized per panel process. This avoids competing multipart
+// transfers from SQL backups and server snapshots sharing one Disk account.
+var uploadGate = make(chan struct{}, 1)
+
+func acquireUpload(ctx context.Context) error {
+	select {
+	case uploadGate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseUpload() {
+	<-uploadGate
+}
+
+func apiErrorFromResponse(method, endpoint, remote string, res *http.Response) *APIError {
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<10))
+	var payload struct {
+		Error       string `json:"error"`
+		Description string `json:"description"`
+		Message     string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	description := payload.Description
+	if description == "" {
+		description = payload.Message
+	}
+	if description == "" {
+		description = string(body)
+	}
+	description = strings.Join(strings.Fields(description), " ")
+	if runes := []rune(description); len(runes) > 512 {
+		description = string(runes[:512])
+	}
+	return &APIError{
+		Method: method, Endpoint: "/v1/disk/resources" + endpoint,
+		Path: remote, StatusCode: res.StatusCode, Code: payload.Error, Description: description,
+	}
+}
+
+func apiRetryDelay(retryAfter string, attempt int) time.Duration {
+	if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && seconds >= 0 {
+		return time.Duration(min(seconds, 10)) * time.Second
+	}
+	if retryAt, err := http.ParseTime(retryAfter); err == nil {
+		delay := time.Until(retryAt)
+		if delay < 0 {
+			return 0
+		}
+		return min(delay, 10*time.Second)
+	}
+	return min(time.Second<<attempt, 10*time.Second)
+}
+
+func waitContext(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 type Client struct {
 	Token string
@@ -41,20 +146,54 @@ type Manifest struct {
 }
 
 func (c Client) request(ctx context.Context, method, endpoint, remote string, out any) error {
-	values := url.Values{"path":{remote}}
-	if endpoint=="/upload" { values.Set("overwrite","true") }
-	if method=="DELETE" { values.Set("permanently","true") }
-	u := "https://cloud-api.yandex.net/v1/disk/resources"+endpoint+"?"+values.Encode()
-	req, err := http.NewRequestWithContext(ctx, method, u, nil)
-	if err != nil { return err }
-	req.Header.Set("Authorization", "OAuth "+c.Token)
-	res, err := c.HTTP.Do(req)
-	if err != nil { return fmt.Errorf("disk API request failed") }
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotFound { return ErrNotFound }
-	if res.StatusCode < 200 || res.StatusCode >= 300 { return fmt.Errorf("disk API: HTTP %d",res.StatusCode) }
-	if out != nil { return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out) }
-	return nil
+	values := url.Values{"path": {remote}}
+	if endpoint == "/upload" {
+		values.Set("overwrite", "true")
+	}
+	if method == http.MethodDelete {
+		values.Set("permanently", "true")
+	}
+	u := "https://cloud-api.yandex.net/v1/disk/resources" + endpoint + "?" + values.Encode()
+
+	for attempt := 0; attempt < apiRequestMaxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, method, u, nil)
+		if err != nil {
+			return fmt.Errorf("create disk API request %s path %s: %w", endpoint, remote, err)
+		}
+		req.Header.Set("Authorization", "OAuth "+c.Token)
+		res, err := c.HTTP.Do(req)
+		if err != nil {
+			return fmt.Errorf("disk API %s %s path %s: %w", method, endpoint, remote, err)
+		}
+		if res.StatusCode == http.StatusNotFound {
+			res.Body.Close()
+			return fmt.Errorf("%w: %s %s path %s", ErrNotFound, method, endpoint, remote)
+		}
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			apiErr := apiErrorFromResponse(method, endpoint, remote, res)
+			apiErr.Attempts = attempt + 1
+			retryAfter := res.Header.Get("Retry-After")
+			res.Body.Close()
+			if apiErr.StatusCode == http.StatusLocked && (method == http.MethodGet || method == http.MethodPut) && attempt+1 < apiRequestMaxAttempts {
+				if err := waitContext(ctx, apiRetryDelay(retryAfter, attempt)); err != nil {
+					return fmt.Errorf("%w (retry interrupted: %v)", apiErr, err)
+				}
+				continue
+			}
+			return apiErr
+		}
+		if out != nil {
+			err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+			res.Body.Close()
+			if err != nil {
+				return fmt.Errorf("decode disk API response %s path %s: %w", endpoint, remote, err)
+			}
+			return nil
+		}
+		res.Body.Close()
+		return nil
+	}
+	return fmt.Errorf("disk API %s %s path %s: retry attempts exhausted", method, endpoint, remote)
 }
 
 func New(token string) Client {
@@ -75,36 +214,96 @@ func (c Client) Check(ctx context.Context, remote string) error {
 }
 
 func (c Client) mkdir(ctx context.Context, remote string) error {
-	var meta struct { Type string `json:"type"` }
-	if err := c.request(ctx,"GET","",remote,&meta); err == nil {
-		if meta.Type != "dir" { return fmt.Errorf("backup path is not a directory") }
+	var meta struct {
+		Type string `json:"type"`
+	}
+	if err := c.request(ctx, http.MethodGet, "", remote, &meta); err == nil {
+		if meta.Type != "dir" {
+			return fmt.Errorf("backup path is not a directory")
+		}
+		return nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+
+	createErr := c.request(ctx, http.MethodPut, "", remote, nil)
+	if createErr == nil {
 		return nil
 	}
-	return c.request(ctx,"PUT","",remote,nil)
+
+	// Another panel may have created the same parent between GET and PUT.
+	// Accept that race only after verifying that the resulting resource is a directory.
+	var after struct {
+		Type string `json:"type"`
+	}
+	verifyErr := c.request(ctx, http.MethodGet, "", remote, &after)
+	if verifyErr == nil {
+		if after.Type == "dir" {
+			return nil
+		}
+		return fmt.Errorf("%w; resource exists but is %q, not a directory", createErr, after.Type)
+	}
+	if !errors.Is(verifyErr, ErrNotFound) {
+		return errors.Join(createErr, fmt.Errorf("verify directory after create: %w", verifyErr))
+	}
+	return createErr
 }
 
 func (c Client) upload(ctx context.Context, remote string, size int64, reader io.Reader) error {
-	var link struct { Href string `json:"href"` }
-	if err := c.request(ctx,"GET","/upload",remote,&link); err != nil { return err }
+	var link struct {
+		Href string `json:"href"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/upload", remote, &link); err != nil {
+		return err
+	}
 	u, err := url.Parse(link.Href)
-	if err != nil || u.Scheme != "https" || u.Hostname()=="" || u.User!=nil { return fmt.Errorf("invalid upload URL") }
-	req, err := http.NewRequestWithContext(ctx,"PUT",link.Href,reader)
-	if err != nil { return fmt.Errorf("invalid upload request") }
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return fmt.Errorf("invalid upload URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, link.Href, reader)
+	if err != nil {
+		return fmt.Errorf("invalid upload request")
+	}
 	req.ContentLength = size
-	h:=sha256.New()
-	req.Body=io.NopCloser(io.TeeReader(reader,h))
+	h := sha256.New()
+	req.Body = io.NopCloser(io.TeeReader(reader, h))
 	res, err := c.HTTP.Do(req)
-	if err != nil { return fmt.Errorf("disk upload failed") }
+	if err != nil {
+		return fmt.Errorf("disk upload failed: %w", err)
+	}
 	defer res.Body.Close()
-	if res.StatusCode != 201 && res.StatusCode != 200 && res.StatusCode != 202 { return fmt.Errorf("disk upload: HTTP %d",res.StatusCode) }
+	if res.StatusCode != http.StatusCreated && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("disk upload: HTTP %d", res.StatusCode)
+	}
 	res.Body.Close()
-	want:=hex.EncodeToString(h.Sum(nil))
-	for attempt:=0;attempt<10;attempt++ {
-		var existing struct { Size int64 `json:"size"`; SHA256 string `json:"sha256"` }
-		if c.request(ctx,"GET","",remote,&existing)==nil && existing.Size==size && strings.EqualFold(existing.SHA256,want){return nil}
-		if attempt==9{break}
-		timer:=time.NewTimer(2*time.Second)
-		select{case <-ctx.Done():timer.Stop();return ctx.Err();case <-timer.C:}
+
+	want := hex.EncodeToString(h.Sum(nil))
+	var lastVerifyErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		var existing struct {
+			Size   int64  `json:"size"`
+			SHA256 string `json:"sha256"`
+		}
+		lastVerifyErr = c.request(ctx, http.MethodGet, "", remote, &existing)
+		if lastVerifyErr == nil && existing.Size == size && strings.EqualFold(existing.SHA256, want) {
+			return nil
+		}
+		if lastVerifyErr != nil && !errors.Is(lastVerifyErr, ErrNotFound) {
+			return fmt.Errorf("verify uploaded file %s: %w", remote, lastVerifyErr)
+		}
+		if attempt == 9 {
+			break
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if lastVerifyErr != nil {
+		return fmt.Errorf("uploaded file checksum or size could not be verified: %w", lastVerifyErr)
 	}
 	return fmt.Errorf("uploaded file checksum or size could not be verified")
 }
@@ -113,6 +312,10 @@ func (c Client) upload(ctx context.Context, remote string, size int64, reader io
 // The caller must supply a unique snapshot directory and an immutable archive.
 func (c Client) UploadArchive(ctx context.Context, remote, filename string) (Manifest,error) {
 	m := Manifest{Version:1}
+	if err := acquireUpload(ctx); err != nil {
+		return m, err
+	}
+	defer releaseUpload()
 	if err := c.Check(ctx,remote); err != nil { return m,err }
 	f, err := os.Open(filename)
 	if err != nil { return m,err }
@@ -130,8 +333,14 @@ func (c Client) UploadArchive(ctx context.Context, remote, filename string) (Man
 		part.SHA256=hex.EncodeToString(h.Sum(nil))
 		var uploadErr error
 		var existing struct { Size int64 `json:"size"`; SHA256 string `json:"sha256"` }
-		if c.request(ctx,"GET","",remote+"/"+part.Name,&existing)==nil && existing.Size==n && strings.EqualFold(existing.SHA256,part.SHA256) {
-			m.Parts=append(m.Parts,part);offset+=n;continue
+		lookupErr := c.request(ctx, http.MethodGet, "", remote+"/"+part.Name, &existing)
+		if lookupErr == nil && existing.Size == n && strings.EqualFold(existing.SHA256, part.SHA256) {
+			m.Parts = append(m.Parts, part)
+			offset += n
+			continue
+		}
+		if lookupErr != nil && !errors.Is(lookupErr, ErrNotFound) {
+			return m, fmt.Errorf("check existing part %s: %w", part.Name, lookupErr)
 		}
 		for attempt:=0;attempt<3;attempt++ {
 			uploadErr=c.upload(ctx,remote+"/"+path.Base(part.Name),n,io.NewSectionReader(f,offset,n))
@@ -207,6 +416,14 @@ func (c Client) download(ctx context.Context,remote string)(*http.Response,error
 
 // PutJSON publishes a small completion index after its referenced archives.
 func (c Client) PutJSON(ctx context.Context, remote string, value any) error {
+	if err := acquireUpload(ctx); err != nil {
+		return err
+	}
+	defer releaseUpload()
+	return c.putJSON(ctx, remote, value)
+}
+
+func (c Client) putJSON(ctx context.Context, remote string, value any) error {
 	data,err:=json.Marshal(value)
 	if err!=nil{return err}
 	if len(data)>4<<20{return fmt.Errorf("snapshot index too large")}
