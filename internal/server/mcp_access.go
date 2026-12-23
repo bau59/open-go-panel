@@ -138,7 +138,7 @@ func mcpAppBlock(ctx context.Context,cfg Config,a panelapp.App)string{
         return out.String()
     }
     if err!=nil{out.WriteString(`<p class="alert">Unable to load connection status.</p></section>`);return out.String()}
-    label:="OAuth: awaiting authorization"
+    label:="OAuth: Awaiting authorization"
     if c.AuthorizedAt>0{label="Connected "+time.Unix(c.AuthorizedAt,0).UTC().Format("2006-01-02 15:04 UTC");if active,err:=grants.HasRefresh(ctx,c.ID);err!=nil{label="Authorization status unavailable"}else if !active{label="Authorization expired — reconnect in ChatGPT"}}
     pending,err:=grants.Pending(ctx,a.ID)
     if err!=nil{out.WriteString(`<p class="alert">Unable to load pending requests.</p>`)}else if len(pending)>0{label="Authorization request received"}
