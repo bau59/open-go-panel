@@ -34,7 +34,7 @@ func (s *Server) callTerminal(w http.ResponseWriter,r *http.Request,req rpcReque
     text:=func(key string)string{var v string;_=json.Unmarshal(args[key],&v);return v}
     number:=func(key string)int{var v int;_=json.Unmarshal(args[key],&v);return v}
     format:=text("response_format")
-    if format==""{format="compact"}
+    if format==""{format="compact";if current.isAPIClient(){format="text"}}
     if format!="compact"&&format!="text"&&format!="legacy"{toolFailure(w,req.ID,"invalid response_format");return}
     encoding:=text("output_encoding")
     if encoding==""{encoding="auto"}

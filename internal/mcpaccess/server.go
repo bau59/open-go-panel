@@ -105,7 +105,7 @@ func (s *Server) mcp(w http.ResponseWriter,r *http.Request){
         if !errors.Is(err,ErrUnauthorized){http.Error(w,"MCP unavailable",503);return}
         metadata:=origin+"/.well-known/oauth-protected-resource/mcp/"+r.PathValue("id")
         challenge:=`Bearer resource_metadata="`+metadata+`", scope="`+Scope+`"`
-        if token!=""{challenge+=`, error="invalid_token"`}
+        if strings.HasPrefix(token,apiTokenPrefix){challenge=`Bearer error="invalid_token"`}else if token!=""{challenge+=`, error="invalid_token"`}
         w.Header().Set("WWW-Authenticate",challenge)
         http.Error(w,"authorization required",401);return
     }
@@ -138,7 +138,21 @@ func (s *Server) mcp(w http.ResponseWriter,r *http.Request){
     case "ping":
         rpcResult(w,req.ID,map[string]any{})
     case "tools/list":
-        rpcResult(w,req.ID,map[string]any{"tools":tools()})
+        available:=tools()
+        if c.isAPIClient(){
+            // OAuth metadata is specific to the ChatGPT integration.
+            // Other clients already authenticated by a static Bearer token.
+            for _,item:=range available{
+                descriptor:=item.(map[string]any)
+                delete(descriptor,"securitySchemes")
+                delete(descriptor,"_meta")
+                props:=descriptor["inputSchema"].(map[string]any)["properties"].(map[string]any)
+                if format,ok:=props["response_format"];ok{
+                    format.(map[string]any)["description"]="text (default for API tokens), compact or legacy"
+                }
+            }
+        }
+        rpcResult(w,req.ID,map[string]any{"tools":available})
     case "resources/list":
         rpcResult(w,req.ID,map[string]any{"resources":[]any{}})
     case "prompts/list":

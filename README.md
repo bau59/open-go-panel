@@ -125,19 +125,35 @@ Existing installations keep their current `OGP_LISTEN_ADDR` during updates.
 
 ## AI access: ChatGPT and MCP
 
-Open Go Panel exposes a remote MCP service with independent OAuth grants per application. The nine direct file tools remain project-scoped. The terminal tools deliberately use normal host filesystem and network permissions, as if the selected Linux account were working on the server.
+Open Go Panel exposes a remote MCP service with independent OAuth grants and static API tokens per application. The nine direct file tools remain project-scoped. The terminal tools deliberately use normal host filesystem and network permissions, as if the selected Linux account were working on the server.
 
 **Upgrade warning:** existing MCP grants now receive host terminal access as the ordinary project owner by default. Previous isolated command execution and per-grant MySQL/Redis relay settings are no longer used for terminal commands. Revoke existing grants before upgrading if you do not want that expanded access. Root is never selected automatically.
 
 ### Connect an application
 
-1. Open **Infrastructure → ChatGPT access** in the private panel and configure a dedicated HTTPS domain with DNS pointing to the VPS.
-2. Open **Applications → ChatGPT access → Enable connection**. Select the intended terminal access level before approving OAuth. Copy the plugin name and MCP URL.
+1. Open **Infrastructure → MCP access** in the private panel and configure a dedicated HTTPS domain with DNS pointing to the VPS.
+2. Open **Applications → MCP access → Enable connection**. Select the intended terminal access level before approving OAuth. Copy the plugin name and MCP URL.
 3. In ChatGPT on the web, add a custom MCP server using the displayed URL and OAuth with dynamic registration (availability and UI labels depend on the account).
 4. Match the OAuth request ID with the private panel request and approve only the intended connection. Check its displayed terminal level. Continue the authorization flow.
 5. Select the installed plugin with `@` in a chat.
 
-Each application has its own connection. Change the terminal level only in the private panel: this atomically invalidates all access tokens, refresh tokens, pending requests and registered clients for that grant. The URL stays the same, but the AI client must register and authorize again. Existing sessions are stopped. **Revoke access** invalidates the grant and stops associated managed sessions.
+Each application has its own connection. Change the terminal level only in the private panel: changing the OAuth terminal level atomically invalidates OAuth access tokens, refresh tokens, pending requests and registered clients for that grant. The URL stays the same, but ChatGPT must register and authorize again. OAuth sessions are stopped; static API tokens and their sessions are unaffected. **Disable all MCP access** invalidates the grant, including API tokens, and stops associated managed sessions.
+
+### Connect other MCP clients with API tokens
+
+Enable MCP access for the application (OAuth authorization is not required). In **API tokens**, create a named token, select its terminal access level and expiration, and copy it immediately. Only the SHA-256 hash is retained. The default expiry is 30 days; 90 days, 365 days and no expiration are also available.
+
+Use the same application MCP URL in a remote HTTP MCP client that supports custom authorization headers:
+
+```http
+Authorization: Bearer ogp_<your-token>
+Content-Type: application/json
+Accept: application/json, text/event-stream
+```
+
+Store the token securely outside committed configuration. Do not put it in a URL. Native/server-side clients can connect without OAuth discovery; browser origins remain restricted by the existing MCP origin policy. API token clients receive terminal result text by default and can explicitly request compact structured output.
+
+Every token has its own identity and immutable terminal access level. To change it, revoke the token and create a replacement. Revoking or expiring a token disables new calls and stops that token's managed terminal sessions; other credentials remain valid. Disabling the application MCP connection invalidates all its credentials. Root tokens are equivalent to unrestricted server access; use the least privileged Linux account.
 
 ### Terminal access levels
 

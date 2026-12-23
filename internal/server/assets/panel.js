@@ -212,7 +212,7 @@
   // without JavaScript all sections remain available as ordinary panels.
   const tabLabels = {
     overview:'Overview', deploy:'Deploy', databases:'Databases', cron:'Scheduled tasks',
-    chatgpt:'ChatGPT access', settings:'Settings', domains:'Domains',
+    chatgpt:'MCP access', settings:'Settings', domains:'Domains',
     configuration:'Configuration', tools:'Tools', blocked:'Blocked IPs',
     alerts:'Alerts', trusted:'Trusted IPs', keys:'Keys', software:'Software',
     php:'PHP runtimes', containers:'Containers', create:'Create container',

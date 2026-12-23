@@ -85,7 +85,7 @@ func appHeader(active string) string {
 		menuItem{"caddy", "/caddy", "Caddy & domains"},
 		menuItem{"users", "/users", "Users"},
 		menuItem{"software", "/software", "Software"},
-		menuItem{"chatgpt", "/settings/chatgpt", "ChatGPT access"},
+		menuItem{"chatgpt", "/settings/chatgpt", "MCP access"},
 		menuItem{"terminal", "/terminal", "Terminal"},
 		menuItem{"terminal-background", "/terminal/background", "Background commands"},
 	))
