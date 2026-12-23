@@ -300,10 +300,8 @@ func (m *TerminalManager) Monitor(ctx context.Context){
         var invalid []*terminalSession
         for _,s:=range sessions{
             if ctx.Err()!=nil{return}
-            c,err:=m.grants.ByID(ctx,s.conn.ID)
-            if err==nil&&c.TerminalPolicy==s.conn.TerminalPolicy {
-                var active bool;active,err=m.grants.HasClientRefresh(ctx,c.ID,s.conn.ClientID);if err==nil&&active{continue}
-            }
+            active,err:=m.grants.activeTerminalCredential(ctx,s.conn)
+            if err==nil&&active{continue}
             // Fail closed on loss of grant or inability to verify it.
             invalid=append(invalid,s)
         }

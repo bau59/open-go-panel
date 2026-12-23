@@ -144,6 +144,7 @@ func (s *Store) Connection(ctx context.Context,appID int64)(Connection,error){
 func (s *Store) Revoke(ctx context.Context,appID int64)error{
     tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return err};defer tx.Rollback()
     if _,err:=tx.ExecContext(ctx,"DELETE FROM mcp_clients WHERE connection_id=(SELECT connection_id FROM mcp_connections WHERE app_id=?)",appID);err!=nil{return err}
+    if _,err:=tx.ExecContext(ctx,"UPDATE mcp_api_tokens SET revoked_at=? WHERE connection_id=(SELECT connection_id FROM mcp_connections WHERE app_id=?) AND revoked_at=0",time.Now().Unix(),appID);err!=nil{return err}
     if _,err:=tx.ExecContext(ctx,"UPDATE mcp_connections SET revoked_at=? WHERE app_id=? AND revoked_at=0",time.Now().Unix(),appID);err!=nil{return err}
     return tx.Commit()
 }
@@ -271,6 +272,7 @@ func (s *Store) Refresh(ctx context.Context,connectionID,clientID,resource,refre
 }
 
 func (s *Store) Authenticate(ctx context.Context,connectionID,resource,access string)(Connection,error){
+    if strings.HasPrefix(access, apiTokenPrefix) { return s.authenticateAPIToken(ctx, connectionID, resource, access) }
     if len(access)!=43{return Connection{},ErrUnauthorized}
     return readConnection(s.db.QueryRowContext(ctx,connectionFields+",cl.client_id"+connectionFrom+`
         JOIN mcp_clients cl ON cl.connection_id=c.connection_id JOIN mcp_tokens t ON t.client_id=cl.client_id
@@ -279,6 +281,7 @@ func (s *Store) Authenticate(ctx context.Context,connectionID,resource,access st
 }
 
 func (s *Store) RecordSuccess(ctx context.Context,conn Connection)error{
+    if conn.isAPIClient() { return s.recordAPITokenSuccess(ctx, conn) }
     _,err:=s.db.ExecContext(ctx,"UPDATE mcp_connections SET last_success_at=? WHERE app_id=? AND connection_id=? AND revoked_at=0",time.Now().Unix(),conn.AppID,conn.ID)
     return err
 }

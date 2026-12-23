@@ -130,6 +130,19 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
     access_expires_at INTEGER NOT NULL,
     refresh_expires_at INTEGER NOT NULL
 );
+-- Static API credentials are independent of OAuth clients and token rotation.
+CREATE TABLE IF NOT EXISTS mcp_api_tokens (
+    token_id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES mcp_connections(connection_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL CHECK(mode IN ('user','sudo','root')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    last_success_at INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_api_tokens_connection ON mcp_api_tokens(connection_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_clients_connection ON mcp_clients(connection_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_requests_client ON mcp_requests(client_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_codes_client ON mcp_codes(client_id);

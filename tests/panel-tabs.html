@@ -28,7 +28,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const click = label => tabs().find(b => b.textContent === label).click();
       const fixture = document.querySelector('main').cloneNode(true);
       assert(tabs().length === 3 && visible('overview') && !visible('chatgpt-access'), 'initial tabs');
-      click('ChatGPT access');
+      click('MCP access');
       assert(visible('chatgpt-access') && !visible('overview'), 'switch sections');
       const plain = document.querySelector('input[name=plain]');
       const box = plain.getBoundingClientRect();
