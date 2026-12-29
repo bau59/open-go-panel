@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/bau59/open-go-panel/internal/adminer"
+	"github.com/bau59/open-go-panel/internal/phpfpm"
 	"github.com/bau59/open-go-panel/internal/app"
 	"github.com/bau59/open-go-panel/internal/filemanager"
 	"github.com/bau59/open-go-panel/internal/mcpsandbox"
@@ -117,6 +118,7 @@ func main() {
 	// must not delay the 30-second interval configured for an application.
 	backupWorkCtx, stopBackupWork := context.WithCancel(context.Background())
 	defer stopBackupWork()
+	go phpfpm.WatchLegacyMySQLSocket(backupWorkCtx, logger)
 	databaseManager.SetBackupWorkerContext(backupWorkCtx)
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
